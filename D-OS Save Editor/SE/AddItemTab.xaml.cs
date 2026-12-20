@@ -19,15 +19,11 @@ namespace D_OS_Save_Editor
     /// </summary>
     public partial class AddItemTab
     {
+        public static readonly Array RarityValues = Enum.GetValues(typeof(Item.ItemRarityType));
         private Player _player;
         private List<ItemTemplate> _NewItems;
         private List<ItemTemplate> _AddedItems;
         private ICollectionView _itemsView;
-
-        /// <summary>
-        /// Rarity options for the per-item picker (bound from XAML via x:Static).
-        /// </summary>
-        public static readonly Array RarityValues = Enum.GetValues(typeof(Item.ItemRarityType));
 
         public Player Player
         {
@@ -316,8 +312,11 @@ namespace D_OS_Save_Editor
                 foreach (var i in _AddedItems) 
                 {
                     string slot = getEmptySlot(_player);
-                    ItemTemplate temp = new ItemTemplate(i.Name,i.Description,i.TemplateKey,i.MaxStack,i.Stats,i.Amount);
-                    temp.ItemRarity = i.ItemRarity;
+                    ItemTemplate temp = new ItemTemplate(i.Name, i.Description, i.TemplateKey, i.MaxStack, i.Stats, i.Amount)
+                    {
+                        ItemRarity = i.ItemRarity,
+                        ItemSort = i.ItemSort
+                    };
                     ItemChange change = new ItemChange(temp,ChangeType.Add);
                     _player.ItemChanges.Add(slot,change);
                 
@@ -357,18 +356,7 @@ namespace D_OS_Save_Editor
 
         public static string getEmptySlot(Player player)
         {
-
-            int emptySlot = 20;
-            while (emptySlot < 16300)
-            {
-                if (!player.SlotsOccupation[emptySlot])
-                {
-                    player.SlotsOccupation[emptySlot] = true;
-                    return emptySlot.ToString();
-                }
-                else emptySlot++;
-            }
-            throw new Exception("Can't find empty slot");
+            return player.ReserveEmptySlot();
         }
     }
 }

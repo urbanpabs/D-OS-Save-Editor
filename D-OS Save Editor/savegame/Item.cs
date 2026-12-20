@@ -9,7 +9,7 @@ namespace D_OS_Save_Editor
     /// <summary>
     /// The type of change made to the item
     /// </summary>
-    public enum ChangeType { Modify, Add, Delete}
+    public enum ChangeType { Modify, Add, Delete, Copy}
     /// <summary>
     /// Item category or type
     /// </summary>
@@ -40,7 +40,23 @@ namespace D_OS_Save_Editor
         public string Xml { get; set; }
 
         /// <summary>
-        /// The index of the item in xml inventory node list.
+        /// The full raw XML of the item node. Kept in sync with the model so that a copy
+        /// preserves every attribute and child node, including ones not edited by the UI.
+        /// </summary>
+        public string RawXml { get; set; }
+
+        /// <summary>
+        /// Xml node name: Inventory id of the container represented by this item (0 for normal items).
+        /// </summary>
+        public string Inventory { get; set; }
+
+        /// <summary>
+        /// Xml node name: Handle of the character that owns the item.
+        /// </summary>
+        public string Owner { get; set; }
+
+        /// <summary>
+        /// The index of the item in xml inventory node list. -1 for items that are only pending insertion.
         /// </summary>
         public int ItemXmlNodeIdx { get; set; }
 
@@ -233,6 +249,194 @@ namespace D_OS_Save_Editor
         #endregion
 
         #region methods
+        private static XmlElement FindItemAttribute(XmlNode node, string id)
+        {
+            return node?.SelectSingleNode($"attribute[@id='{id}']") as XmlElement;
+        }
+
+        private static string GetItemAttributeValue(XmlNode node, string id)
+        {
+            return FindItemAttribute(node, id)?.GetAttribute("value");
+        }
+
+        internal static void SetItemAttribute(XmlDocument doc, XmlNode parent, string id, string value, string type = null)
+        {
+            if (parent == null) return;
+            var attr = FindItemAttribute(parent, id);
+            if (value == null)
+            {
+                if (attr != null)
+                    parent.RemoveChild(attr);
+                return;
+            }
+
+            if (attr == null)
+            {
+                attr = doc.CreateElement("attribute");
+                attr.SetAttribute("id", id);
+                attr.SetAttribute("value", value);
+                attr.SetAttribute("type", type ?? "22");
+                XmlNode insertBefore = null;
+                foreach (XmlNode child in parent.ChildNodes)
+                {
+                    if (child.Name != "attribute")
+                    {
+                        insertBefore = child;
+                        break;
+                    }
+                }
+                if (insertBefore != null)
+                    parent.InsertBefore(attr, insertBefore);
+                else
+                    parent.AppendChild(attr);
+            }
+            else
+            {
+                attr.SetAttribute("value", value);
+                if (!string.IsNullOrEmpty(type) && attr.GetAttributeNode("type") == null)
+                    attr.SetAttribute("type", type);
+            }
+        }
+
+        /// <summary>
+        /// Apply the values held by this object to RawXml so that the raw XML stays the
+        /// canonical representation of the item when it is written back to the save.
+        /// </summary>
+        public bool SyncRawXmlFromModel(bool markStatsIdentified = false)
+        {
+            if (string.IsNullOrWhiteSpace(RawXml))
+                return false;
+
+            var doc = new XmlDocument { PreserveWhitespace = true };
+            doc.LoadXml(RawXml);
+            var root = doc.DocumentElement;
+            if (root == null)
+                return false;
+
+            SetItemAttribute(doc, root, "Flags", Flags, "5");
+            SetItemAttribute(doc, root, "IsKey", IsKey, "19");
+            SetItemAttribute(doc, root, "Stats", StatsName, "22");
+            SetItemAttribute(doc, root, "Parent", Parent, "5");
+            SetItemAttribute(doc, root, "Slot", Slot, "3");
+            SetItemAttribute(doc, root, "Amount", Amount, "4");
+            SetItemAttribute(doc, root, "IsGenerated", IsGenerated, "19");
+            SetItemAttribute(doc, root, "LockLevel", LockLevel, "4");
+            SetItemAttribute(doc, root, "Vitality", Vitality, "4");
+            SetItemAttribute(doc, root, "MaxVitalityPatchCheck", MaxVitalityPatchCheck, "4");
+            SetItemAttribute(doc, root, "MaxDurabilityPatchCheck", MaxDurabilityPatchCheck, "4");
+
+            // The UI edits ItemRarity directly, so derive the serialized value from it.
+            var rarityName = ItemRarity.ToString();
+            _itemType = rarityName;
+            SetItemAttribute(doc, root, "ItemType", rarityName, "22");
+
+            if (Inventory != null)
+                SetItemAttribute(doc, root, "Inventory", Inventory, "5");
+            if (Owner != null)
+                SetItemAttribute(doc, root, "owner", Owner, "5");
+
+            var childrenNode = root.SelectSingleNode("children") as XmlElement;
+            if (Stats != null || Generation != null)
+            {
+                if (childrenNode == null)
+                {
+                    childrenNode = doc.CreateElement("children");
+                    root.AppendChild(childrenNode);
+                }
+            }
+
+            var statsNode = root.SelectSingleNode("children/node[@id='Stats']") as XmlElement;
+            if (Stats != null)
+            {
+                if (statsNode == null)
+                {
+                    // Items such as some armor/weapons may not have a Stats node yet. Create
+                    // the same default equipment stats block the editor used when adding modifiers.
+                    var defaultStats = new XmlDocument();
+                    defaultStats.LoadXml(
+                        "<node id=\"Stats\">" +
+                        "<attribute id=\"IsIdentified\" value=\"1\" type=\"4\" />" +
+                        "<attribute id=\"ItemType\" value=\"Common\" type=\"22\" />" +
+                        "<attribute id=\"Durability\" value=\"100\" type=\"4\" />" +
+                        "<attribute id=\"DurabilityCounter\" value=\"8\" type=\"4\" />" +
+                        "<attribute id=\"RepairDurabilityPenalty\" value=\"0\" type=\"4\" />" +
+                        "<attribute id=\"CustomRequirements\" value=\"False\" type=\"19\" />" +
+                        "<attribute id=\"Level\" value=\"1\" type=\"4\" />" +
+                        "<attribute id=\"Charges\" value=\"0\" type=\"4\" />" +
+                        "<children><node id=\"PermanentBoost\">" +
+                        "<attribute id=\"HasReflection\" value=\"False\" type=\"19\" />" +
+                        "<children><node id=\"Abilities\" /></children>" +
+                        "</node></children></node>");
+                    statsNode = (XmlElement)doc.ImportNode(defaultStats.DocumentElement, true);
+                    var existingGeneration = childrenNode.SelectSingleNode("node[@id='Generation']");
+                    if (existingGeneration != null)
+                        childrenNode.InsertBefore(statsNode, existingGeneration);
+                    else
+                        childrenNode.AppendChild(statsNode);
+                }
+
+                SetItemAttribute(doc, statsNode, "Durability", Stats.Durability, "4");
+                SetItemAttribute(doc, statsNode, "DurabilityCounter", Stats.DurabilityCounter, "4");
+                SetItemAttribute(doc, statsNode, "RepairDurabilityPenalty", Stats.RepairDurabilityPenalty, "4");
+                SetItemAttribute(doc, statsNode, "Level", Stats.Level, "4");
+                SetItemAttribute(doc, statsNode, "Charges", Stats.Charges, "4");
+                SetItemAttribute(doc, statsNode, "ItemType", rarityName, "22");
+                if (markStatsIdentified)
+                    SetItemAttribute(doc, statsNode, "IsIdentified", "1", "4");
+            }
+
+            if (Generation != null)
+            {
+                var genNode = childrenNode.SelectSingleNode("node[@id='Generation']") as XmlElement;
+                if (genNode == null)
+                {
+                    genNode = doc.CreateElement("node");
+                    genNode.SetAttribute("id", "Generation");
+                    childrenNode.AppendChild(genNode);
+                }
+
+                var genBase = string.IsNullOrEmpty(Generation.Base) ? StatsName : Generation.Base;
+                var genLevel = Stats?.Level;
+                if (string.IsNullOrEmpty(genLevel))
+                    genLevel = GetItemAttributeValue(genNode, "Level") ?? "1";
+                var genRandom = string.IsNullOrEmpty(Generation.Random) ? "0" : Generation.Random;
+
+                SetItemAttribute(doc, genNode, "Base", genBase, "22");
+                SetItemAttribute(doc, genNode, "ItemType", rarityName, "22");
+                SetItemAttribute(doc, genNode, "Level", genLevel, "2");
+                SetItemAttribute(doc, genNode, "Random", genRandom, "4");
+
+                var genChildren = genNode.SelectSingleNode("children");
+                if (genChildren == null)
+                {
+                    genChildren = doc.CreateElement("children");
+                    genNode.AppendChild(genChildren);
+                }
+
+                if (Generation.Boosts != null)
+                {
+                    genChildren.RemoveAll();
+                    foreach (var boostName in Generation.Boosts)
+                    {
+                        var boost = doc.CreateElement("node");
+                        boost.SetAttribute("id", "Boost");
+                        var boostAttribute = doc.CreateElement("attribute");
+                        boostAttribute.SetAttribute("id", "Object");
+                        boostAttribute.SetAttribute("value", boostName);
+                        boostAttribute.SetAttribute("type", "22");
+                        boost.AppendChild(boostAttribute);
+                        genChildren.AppendChild(boost);
+                    }
+                }
+
+                SetItemAttribute(doc, root, "IsGenerated", "True", "19");
+                IsGenerated = "True";
+            }
+
+            RawXml = doc.DocumentElement.OuterXml;
+            return true;
+        }
+
         /// <summary>
         /// Create a deep copy of the object
         /// </summary>
@@ -270,9 +474,6 @@ namespace D_OS_Save_Editor
             {
                 s += nameof(ItemRarity);
                 s += nameof(Generation);
-                // Allow durability editing on equipment even before a Stats node exists;
-                // it is synthesized on apply / write (see ApplyChanges and WriteItemChanges).
-                s += nameof(Stats);
             }
 
             if (ItemSort == ItemSortType.Potion ||
@@ -293,14 +494,10 @@ namespace D_OS_Save_Editor
             if (Generation != null)
             {
                 s += nameof(Generation);
-                // generated equipment that wasn't name-classified as Armor/Weapon can still
-                // have its rarity edited (the ItemType attribute exists on every item).
-                if (!s.Contains(nameof(ItemRarity)))
-                    s += nameof(ItemRarity);
             }
 
             // stats
-            if (Stats != null && !s.Contains(nameof(Stats)))
+            if (Stats != null)
             {
                 s += nameof(Stats);
             }
@@ -404,7 +601,7 @@ namespace D_OS_Save_Editor
             {
                 if (!(MemberwiseClone() is GenerationNode stats)) return null;
 
-                stats.Boosts = Boosts.ToList();
+                stats.Boosts = Boosts?.ToList() ?? new List<string>();
                 return stats;
 
             }
@@ -501,7 +698,9 @@ namespace D_OS_Save_Editor
             {
                 if (!(MemberwiseClone() is StatsNode stats)) return null;
 
-                stats.PermanentBoost = new Dictionary<string, string>(PermanentBoost);
+                stats.PermanentBoost = PermanentBoost != null
+                    ? new Dictionary<string, string>(PermanentBoost)
+                    : new Dictionary<string, string>();
                 return stats;
 
             }
@@ -547,10 +746,7 @@ namespace D_OS_Save_Editor
         public string TemplateKey { get; set; }
         public string MaxStack { get; set; }
         public ItemSortType ItemSort { get; set; }
-        /// <summary>
-        /// Rarity to write for a freshly added item (ItemType attribute). Defaults to Common.
-        /// </summary>
-        public Item.ItemRarityType ItemRarity { get; set; } = Item.ItemRarityType.Common;
+        public Item.ItemRarityType ItemRarity { get; set; }
         //public int Amount { get; set; }
 
         private int _amount;

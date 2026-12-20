@@ -89,6 +89,24 @@ namespace D_OS_Save_Editor
                     items.RemoveAt(idx);
                 players[i].Items = items.ToArray();
             });
+
+            // Resolve each player's character handle. The game stores it in PartyManager's
+            // Players list in the same order as PlayerData; fall back to an existing item owner.
+            var partyHandles = doc.DocumentElement.SelectNodes(
+                "//region[@id='PartyManager']//node[@id='Players']/children/node[@id='Character']/attribute[@id='Handle']");
+            for (var i = 0; i < players.Length; i++)
+            {
+                if (players[i] == null) continue;
+                string handle = null;
+                if (partyHandles != null && i < partyHandles.Count)
+                    handle = (partyHandles[i] as XmlElement)?.GetAttribute("value");
+                if (string.IsNullOrWhiteSpace(handle) || handle == "0")
+                    handle = players[i].Items?.Select(it => it?.Owner)
+                        .FirstOrDefault(o => !string.IsNullOrWhiteSpace(o) && o != "0");
+                if (string.IsNullOrWhiteSpace(handle))
+                    handle = players[i].Items?.Select(it => it?.Owner).FirstOrDefault();
+                players[i].Handle = handle;
+            }
             return players;
         }
 
@@ -162,7 +180,11 @@ namespace D_OS_Save_Editor
 
         public static Item ParseItem(XmlNode node)
         {
-            var item = new Item();
+            var item = new Item
+            {
+                // Keep the full raw XML so copying / attribute copying preserves data the UI does not edit.
+                RawXml = node.OuterXml
+            };
 #if DEBUG
                 item.Xml = XmlUtilities.BeautifyXml(node);
 #endif
@@ -181,6 +203,8 @@ namespace D_OS_Save_Editor
                 item.ItemType = node.SelectSingleNode("attribute [@id='ItemType']").Attributes[1].Value;
                 item.MaxVitalityPatchCheck = node.SelectSingleNode("attribute [@id='MaxVitalityPatchCheck']").Attributes[1].Value;
                 item.MaxDurabilityPatchCheck = node.SelectSingleNode("attribute [@id='MaxDurabilityPatchCheck']")?.Attributes[1].Value;
+                item.Inventory = node.SelectSingleNode("attribute [@id='Inventory']")?.Attributes[1].Value;
+                item.Owner = node.SelectSingleNode("attribute [@id='owner']")?.Attributes[1].Value;
             }
             catch (NullReferenceException e)
             {
@@ -266,7 +290,7 @@ namespace D_OS_Save_Editor
                 foreach (XmlNode n in genBoostNodes)
                 {
                     item.Generation.Boosts.Add(n.Attributes[1].Value);
-                    if (!GenerationBoostCollector.Contains(n.Attributes[1].Value))
+                    if (GenerationBoostCollector != null && !GenerationBoostCollector.Contains(n.Attributes[1].Value))
                         GenerationBoostCollector.Add(n.Attributes[1].Value);
                 }
             }
@@ -290,8 +314,8 @@ namespace D_OS_Save_Editor
             item.Stats.PermanentBoost = new Dictionary<string, string>();
             foreach (XmlNode n in statsBoostNodes)
             {
-                item.Stats.PermanentBoost.Add(n.Attributes[0].Value, n.Attributes[1].Value);
-                if (!StatsBoostsCollector.Contains($"{n.Attributes[0].Value}\t{n.Attributes[1].Value}"))
+                item.Stats.PermanentBoost[n.Attributes[0].Value] = n.Attributes[1].Value;
+                if (StatsBoostsCollector != null && !StatsBoostsCollector.Contains($"{n.Attributes[0].Value}\t{n.Attributes[1].Value}"))
                     StatsBoostsCollector.Add($"{n.Attributes[0].Value}\t{n.Attributes[1].Value}");
             }
 
@@ -413,149 +437,49 @@ namespace D_OS_Save_Editor
 
         public static XmlDocument WriteItemChanges(XmlDocument doc, Player player)
         {
-            // get all items belong to this player
-            // find item data
-            var inventoryData = doc.DocumentElement.SelectNodes($"//attribute [@id='Parent'] [@value='{player.InventoryId}']");
-            
+            if (player?.ItemChanges == null || player.ItemChanges.Count == 0)
+                return doc;
+
+            const string itemListXPath =
+                "//region[@id='Items']/node[@id='Items']/children/node[@id='ItemFactory']/children/node[@id='Items']/children";
+
+            // 1. Apply modifications to existing items first.
+            var inventoryData = doc.DocumentElement.SelectNodes(
+                $"//attribute [@id='Parent'] [@value='{player.InventoryId}']");
+            var originalItemNodes = new List<XmlNode>();
+            if (inventoryData != null)
+            {
+                foreach (XmlNode attributeNode in inventoryData)
+                    originalItemNodes.Add(attributeNode.ParentNode);
+            }
+
             foreach (var ic in player.ItemChanges)
             {
+                if (ic.Value.ChangeType != ChangeType.Modify)
+                    continue;
+
+                var item = ic.Value.Item;
+                if (item == null)
+                    continue;
+
                 try
                 {
-                    
-                    if (ic.Value.ChangeType == ChangeType.Delete)
+                    if (item.ItemXmlNodeIdx < 0 || item.ItemXmlNodeIdx >= originalItemNodes.Count)
+                        continue;
+
+                    var itemNode = originalItemNodes[item.ItemXmlNodeIdx];
+                    if (!string.IsNullOrWhiteSpace(item.RawXml))
                     {
-
+                        var rawDoc = new XmlDocument { PreserveWhitespace = true };
+                        rawDoc.LoadXml(item.RawXml);
+                        var imported = doc.ImportNode(rawDoc.DocumentElement, true);
+                        itemNode.ParentNode.ReplaceChild(imported, itemNode);
+                        originalItemNodes[item.ItemXmlNodeIdx] = imported;
                     }
-                    else if (ic.Value.ChangeType == ChangeType.Modify)
+                    else
                     {
-                        var itemNode = inventoryData[ic.Value.Item.ItemXmlNodeIdx].ParentNode;
-
-                        //Console.WriteLine(itemNode.OuterXml);
-
-                        var allowedChanges = ic.Value.Item.GetAllowedChangeType();
-                        if (allowedChanges.Contains(nameof(ic.Value.Item.Amount)))
-                            itemNode.SelectSingleNode("attribute [@id='Amount']").Attributes[1].Value =
-                                ic.Value.Item.Amount;
-
-                        if (allowedChanges.Contains(nameof(ic.Value.Item.LockLevel)))
-                            itemNode.SelectSingleNode("attribute [@id='LockLevel']").Attributes[1].Value =
-                                ic.Value.Item.LockLevel;
-
-                        if (allowedChanges.Contains(nameof(ic.Value.Item.Vitality)))
-                        {
-                            itemNode.SelectSingleNode("attribute [@id='Vitality']").Attributes[1].Value =
-                                ic.Value.Item.Vitality;
-                            itemNode.SelectSingleNode("attribute [@id='MaxVitalityPatchCheck']").Attributes[1].Value =
-                                ic.Value.Item.MaxVitalityPatchCheck;
-                        }
-
-                        if (allowedChanges.Contains(nameof(ic.Value.Item.ItemRarity)))
-                            itemNode.SelectSingleNode("attribute [@id='ItemType']").Attributes[1].Value =
-                                ic.Value.Item.ItemRarity.ToString();
-
-                        // max durability cannot be changed
-                        //var node = itemNode.SelectSingleNode("attribute [@id='MaxDurabilityPatchCheck']");
-                        //if (allowedChanges.Contains(nameof(ic.Value.Item.Stats)) && node!=null)
-                        //{
-                        //    node.Attributes[1].Value = ic.Value.Item.MaxDurabilityPatchCheck;
-                        //}
-
-                        // check if has generation
-                        if (allowedChanges.Contains(nameof(ic.Value.Item.Generation)) &&
-                            ic.Value.Item.Generation != null)
-                        {
-                            var genNode = itemNode.SelectSingleNode("children/node [@id='Generation']");
-                            if (genNode == null)
-                            {
-                                // create a generation node
-                                genNode = doc.CreateDocumentFragment();
-                                // TODO Level is taken from stats.level
-                                var level = ic.Value.Item.Stats == null ? "1" : ic.Value.Item.Stats.Level;
-                                // ItemType is taken from item.ItemType
-                                genNode.InnerXml =
-                                    $"<node id=\"Generation\"><attribute id=\"Base\" value=\"{ic.Value.Item.Generation.Base}\" type=\"22\" /><attribute id=\"ItemType\" value=\"{ic.Value.Item.ItemType}\" type=\"22\" /><attribute id=\"Level\" value=\"{level}\" type=\"2\" /><attribute id=\"Random\" value=\"{ic.Value.Item.Generation.Random}\" type=\"4\" /><children /></node>";
-                                // insert after max durability node
-                                itemNode.SelectSingleNode("children").AppendChild(genNode);
-                                genNode = itemNode.SelectSingleNode("children/node [@id='Generation']");
-                            }
-
-                            var childrenNode = genNode.SelectSingleNode("children");
-                            if (childrenNode == null)
-                            {
-                                childrenNode = doc.CreateElement("children");
-                                genNode.AppendChild(childrenNode);
-                                childrenNode = genNode.SelectSingleNode("children");
-                            }
-
-                            // wipe all existing boost
-                            childrenNode.RemoveAll();
-                            // then add each defined boosts
-                            foreach (var boostName in ic.Value.Item.Generation.Boosts)
-                            {
-                                var boost = doc.CreateDocumentFragment();
-                                boost.InnerXml =
-                                    $"<node id=\"Boost\"><attribute id=\"Object\" value=\"{boostName}\" type=\"22\" /></node>";
-                                childrenNode.AppendChild(boost);
-                            }
-
-                            itemNode.SelectSingleNode("attribute [@id='IsGenerated']").Attributes[1].Value = "True";
-                        }
-
-                        // check if has stats
-                        var statsNode = itemNode.SelectSingleNode("children/node [@id='Stats']");
-                        if (!allowedChanges.Contains(nameof(ic.Value.Item.Stats)) ||
-                            ic.Value.Item.Stats == null)
-                            continue;
-
-                        // The item may not have a Stats node yet (e.g. when adding the first
-                        // modifier/durability to equipment that had none). Create one matching
-                        // the verified in-game schema before writing values into it.
-                        if (statsNode == null)
-                        {
-                            var statsFrag = doc.CreateDocumentFragment();
-                            statsFrag.InnerXml =
-                                "<node id=\"Stats\">" +
-                                "<attribute id=\"IsIdentified\" value=\"1\" type=\"4\" />" +
-                                $"<attribute id=\"ItemType\" value=\"{ic.Value.Item.ItemType}\" type=\"22\" />" +
-                                $"<attribute id=\"Durability\" value=\"{ic.Value.Item.Stats.Durability}\" type=\"4\" />" +
-                                $"<attribute id=\"DurabilityCounter\" value=\"{ic.Value.Item.Stats.DurabilityCounter}\" type=\"4\" />" +
-                                $"<attribute id=\"RepairDurabilityPenalty\" value=\"{ic.Value.Item.Stats.RepairDurabilityPenalty}\" type=\"4\" />" +
-                                "<attribute id=\"CustomRequirements\" value=\"False\" type=\"19\" />" +
-                                $"<attribute id=\"Level\" value=\"{ic.Value.Item.Stats.Level}\" type=\"4\" />" +
-                                $"<attribute id=\"Charges\" value=\"{ic.Value.Item.Stats.Charges}\" type=\"4\" />" +
-                                "<children><node id=\"PermanentBoost\"><attribute id=\"HasReflection\" value=\"False\" type=\"19\" /><children><node id=\"Abilities\" /></children></node></children>" +
-                                "</node>";
-                            itemNode.SelectSingleNode("children").AppendChild(statsFrag);
-                            statsNode = itemNode.SelectSingleNode("children/node [@id='Stats']");
-
-                            // Equipment needs an item-level MaxDurabilityPatchCheck or the new
-                            // durability has no ceiling in-game. Add it if it's missing.
-                            if (itemNode.SelectSingleNode("attribute [@id='MaxDurabilityPatchCheck']") == null)
-                            {
-                                var maxDurFrag = doc.CreateDocumentFragment();
-                                maxDurFrag.InnerXml =
-                                    "<attribute id=\"MaxDurabilityPatchCheck\" value=\"100\" type=\"4\" />";
-                                var maxVit = itemNode.SelectSingleNode("attribute [@id='MaxVitalityPatchCheck']");
-                                if (maxVit != null)
-                                    itemNode.InsertAfter(maxDurFrag, maxVit);
-                                else
-                                    itemNode.InsertBefore(maxDurFrag, itemNode.SelectSingleNode("children"));
-                            }
-                        }
-
-                        statsNode.SelectSingleNode("attribute [@id='Durability']").Attributes[1].Value =
-                            ic.Value.Item.Stats.Durability;
-                        statsNode.SelectSingleNode("attribute [@id='DurabilityCounter']").Attributes[1].Value =
-                            ic.Value.Item.Stats.DurabilityCounter;
-                        statsNode.SelectSingleNode("attribute [@id='RepairDurabilityPenalty']").Attributes[1].Value =
-                            ic.Value.Item.Stats.RepairDurabilityPenalty;
-                        statsNode.SelectSingleNode("attribute [@id='Level']").Attributes[1].Value =
-                            ic.Value.Item.Stats.Level;
-                        statsNode.SelectSingleNode("attribute [@id='ItemType']").Attributes[1].Value =
-                            ic.Value.Item.ItemType; // ItemType is taken from item.ItemType
-                        statsNode.SelectSingleNode("attribute [@id='IsIdentified']").Attributes[1].Value = "1";
+                        ApplyLegacyModify(doc, itemNode, item);
                     }
-
                 }
                 catch (Exception ex)
                 {
@@ -563,30 +487,113 @@ namespace D_OS_Save_Editor
                 }
             }
 
+            // 2. Insert copied items and template-added items.
+            XmlNode targetChildren = doc.SelectSingleNode(itemListXPath);
+            if (targetChildren == null)
+                throw new XmlException("Unable to find the Items collection in the savegame.");
+
+            // Insert after the last top-level item of this player, or append if the inventory is empty.
+            XmlNode insertAfter = null;
+            var playerItemNodes = targetChildren.SelectNodes(
+                $"node[@id='Item' and attribute[@id='Parent' and @value='{player.InventoryId}']]");
+            if (playerItemNodes != null && playerItemNodes.Count > 0)
+                insertAfter = playerItemNodes[playerItemNodes.Count - 1];
+
+            // Snapshot existing item nodes grouped by Parent for recursive container cloning.
+            var itemsByParent = new Dictionary<string, List<XmlElement>>();
+            var allItemNodes = targetChildren.SelectNodes("node[@id='Item']");
+            if (allItemNodes != null)
+            {
+                foreach (XmlNode node in allItemNodes)
+                {
+                    if (!(node is XmlElement itemElement))
+                        continue;
+                    var parentValue = GetAttributeValue(itemElement, "Parent");
+                    if (string.IsNullOrEmpty(parentValue))
+                        continue;
+                    if (!itemsByParent.TryGetValue(parentValue, out var list))
+                    {
+                        list = new List<XmlElement>();
+                        itemsByParent[parentValue] = list;
+                    }
+                    list.Add(itemElement);
+                }
+            }
+
+            // Fall back to the owner of an existing item if the character handle could not be parsed.
+            string targetHandle = player.Handle;
+            if (string.IsNullOrWhiteSpace(targetHandle) || targetHandle == "0")
+            {
+                targetHandle = null;
+                if (playerItemNodes != null)
+                {
+                    foreach (XmlNode node in playerItemNodes)
+                    {
+                        var owner = GetAttributeValue(node, "owner");
+                        if (!string.IsNullOrWhiteSpace(owner) && owner != "0")
+                        {
+                            targetHandle = owner;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            long nextInventoryId = GetNextInventoryId(doc);
+
             foreach (var ic in player.ItemChanges)
             {
-
-                if (ic.Value.ChangeType == ChangeType.Add)
+                var change = ic.Value;
+                if (change.ChangeType == ChangeType.Copy)
                 {
-                    string mapKey = ic.Value.ItemTemplate.TemplateKey;
-                    string stats = ic.Value.ItemTemplate.Stats;
-                    string empSlot = ic.Key.ToString();
-                    string amount = ic.Value.ItemTemplate.Amount.ToString();
-                    string itemType = ic.Value.ItemTemplate.ItemRarity.ToString();
+                    var copyItem = change.Item;
+                    if (copyItem == null || string.IsNullOrWhiteSpace(copyItem.RawXml))
+                        continue;
 
-                    // Weapons and armor carry a durability/Stats block. Mirror the verified
-                    // schema from a real save item so added equipment comes in with full
-                    // durability and is durability/rarity-editable after the file is reopened.
-                    // Non-equipment items get no Stats node (they don't have one in-game).
-                    bool isEquipment = ic.Value.ItemTemplate.ItemSort == ItemSortType.Weapon ||
-                                       ic.Value.ItemTemplate.ItemSort == ItemSortType.Armor;
-                    string maxDurabilityAttr = isEquipment
-                        ? @"<attribute id=""MaxDurabilityPatchCheck"" value=""100"" type=""4"" />"
+                    var rawDoc = new XmlDocument { PreserveWhitespace = true };
+                    rawDoc.LoadXml(copyItem.RawXml);
+                    var newRoot = (XmlElement)doc.ImportNode(rawDoc.DocumentElement, true);
+
+                    Item.SetItemAttribute(doc, newRoot, "Parent", player.InventoryId, "5");
+                    Item.SetItemAttribute(doc, newRoot, "Slot", copyItem.Slot, "3");
+                    if (targetHandle != null)
+                        Item.SetItemAttribute(doc, newRoot, "owner", targetHandle, "5");
+
+                    var sourceInventory = GetAttributeValue(newRoot, "Inventory");
+                    InsertItemNode(targetChildren, newRoot, ref insertAfter);
+
+                    if (!string.IsNullOrEmpty(sourceInventory) && sourceInventory != "0")
+                    {
+                        var newInventoryId = nextInventoryId++;
+                        Item.SetItemAttribute(doc, newRoot, "Inventory", newInventoryId.ToString(), "5");
+                        RegisterInventoryCreator(doc, newInventoryId);
+                        CloneContainerContents(
+                            doc, targetChildren, itemsByParent,
+                            sourceInventory, newInventoryId.ToString(),
+                            targetHandle, ref insertAfter, ref nextInventoryId);
+                    }
+                }
+                else if (change.ChangeType == ChangeType.Add)
+                {
+                    var template = change.ItemTemplate;
+                    if (template == null)
+                        continue;
+
+                    string mapKey = template.TemplateKey;
+                    string stats = template.Stats;
+                    string empSlot = ic.Key;
+                    string amount = template.Amount.ToString();
+                    string owner = targetHandle ?? "0";
+                    string rarityName = template.ItemRarity.ToString();
+                    bool isEquipment = template.ItemSort == ItemSortType.Armor ||
+                                       template.ItemSort == ItemSortType.Weapon;
+                    string maxDurabilityAttribute = isEquipment
+                        ? "<attribute id=\"MaxDurabilityPatchCheck\" value=\"100\" type=\"4\" />"
                         : "";
-                    string statsNodeXml = isEquipment
+                    string statsNode = isEquipment
                         ? $@"<node id=""Stats"">
 			                                        <attribute id=""IsIdentified"" value=""1"" type=""4"" />
-			                                        <attribute id=""ItemType"" value=""{itemType}"" type=""22"" />
+			                                        <attribute id=""ItemType"" value=""{rarityName}"" type=""22"" />
 			                                        <attribute id=""Durability"" value=""100"" type=""4"" />
 			                                        <attribute id=""DurabilityCounter"" value=""8"" type=""4"" />
 			                                        <attribute id=""RepairDurabilityPenalty"" value=""0"" type=""4"" />
@@ -629,55 +636,177 @@ namespace D_OS_Save_Editor
 	                                        <attribute id=""SurfaceCheckTimer"" value=""0"" type=""6"" />
 	                                        <attribute id=""Vitality"" value=""-1"" type=""4"" />
 	                                        <attribute id=""LifeTime"" value=""0"" type=""6"" />
-	                                        <attribute id=""owner"" value=""67174791"" type=""5"" />
-	                                        <attribute id=""ItemType"" value=""{itemType}"" type=""22"" />
+	                                        <attribute id=""owner"" value=""{owner}"" type=""5"" />
+	                                        <attribute id=""ItemType"" value=""{rarityName}"" type=""22"" />
 	                                        <attribute id=""MaxVitalityPatchCheck"" value=""-1"" type=""4"" />
-	                                        {maxDurabilityAttr}
+	                                        {maxDurabilityAttribute}
 	                                        <children>
 		                                        <node id=""ItemMachine"" /><node id=""VariableManager"" />
 		                                        <node id=""StatusManager"" />
-		                                        {statsNodeXml}
+		                                        {statsNode}
 	                                        </children>
                                         </node>";
-                    
-                    XmlNode targetChildren = doc.SelectSingleNode("//region[@id='Items']/node[@id='Items']/children/node[@id='ItemFactory']/children/node[@id='Items']/children");
-
-                    XmlNodeList filteredItems = targetChildren.SelectNodes(
-                                                    $"node[@id='Item' and attribute[@id='Parent' and @value='{player.InventoryId}']]"
-                                                );
-
-                    XmlNode lastFiltered = filteredItems.Count > 0 ? filteredItems[filteredItems.Count - 1] : null;
 
                     XmlDocument temp = new XmlDocument();
                     temp.LoadXml(rawXml);
-
                     XmlNode imported = doc.ImportNode(temp.DocumentElement, true);
-
-                    if (lastFiltered != null && imported != null)
-                    {
-                        // "owner" is the owning character's handle and is the same for every
-                        // item in a given inventory. The template above hardcodes one value,
-                        // which is wrong for any character it doesn't happen to match. Copy the
-                        // owner from an existing item in this same inventory so the added item
-                        // belongs to the right character.
-                        var siblingOwner = lastFiltered.SelectSingleNode("attribute [@id='owner']")?.Attributes[1]?.Value;
-                        if (siblingOwner != null)
-                        {
-                            var ownerAttr = imported.SelectSingleNode("attribute [@id='owner']");
-                            if (ownerAttr != null)
-                                ownerAttr.Attributes[1].Value = siblingOwner;
-                        }
-
-                        lastFiltered.ParentNode.InsertAfter(imported, lastFiltered);
-                    }
-
+                    InsertItemNode(targetChildren, imported, ref insertAfter);
                 }
-
             }
 
             return doc;
         }
-        
+
+        private static string GetAttributeValue(XmlNode node, string id)
+        {
+            var attributeNode = node?.SelectSingleNode($"attribute[@id='{id}']");
+            return (attributeNode as XmlElement)?.GetAttribute("value");
+        }
+
+        private static void InsertItemNode(XmlNode targetChildren, XmlNode node, ref XmlNode insertAfter)
+        {
+            if (insertAfter == null)
+                targetChildren.AppendChild(node);
+            else
+                insertAfter.ParentNode.InsertAfter(node, insertAfter);
+            insertAfter = node;
+        }
+
+        private static long GetNextInventoryId(XmlDocument doc)
+        {
+            long max = 0;
+            var nodes = doc.SelectNodes(
+                "//region[@id='Items']/node[@id='Items']//attribute[@id='Inventory' or @id='Parent']" +
+                " | //region[@id='Inventories']/node[@id='Inventories']/children/node[@id='InventoryFactory']/children/node[@id='Creators']/children/node[@id='Creator']/attribute[@id='Object']");
+            if (nodes != null)
+            {
+                foreach (XmlNode node in nodes)
+                {
+                    var value = (node as XmlElement)?.GetAttribute("value");
+                    if (long.TryParse(value, out var parsed) && parsed > max)
+                        max = parsed;
+                }
+            }
+            return max + 1;
+        }
+
+        private static void RegisterInventoryCreator(XmlDocument doc, long inventoryId)
+        {
+            var creatorsChildren = doc.SelectSingleNode(
+                "//region[@id='Inventories']/node[@id='Inventories']/children/node[@id='InventoryFactory']/children/node[@id='Creators']/children");
+            if (creatorsChildren == null)
+                return;
+
+            var idString = inventoryId.ToString();
+            if (creatorsChildren.SelectSingleNode(
+                    $"node[@id='Creator' and attribute[@id='Object' and @value='{idString}']]") != null)
+                return;
+
+            var creator = doc.CreateElement("node");
+            creator.SetAttribute("id", "Creator");
+            var obj = doc.CreateElement("attribute");
+            obj.SetAttribute("id", "Object");
+            obj.SetAttribute("value", idString);
+            obj.SetAttribute("type", "5");
+            creator.AppendChild(obj);
+            creatorsChildren.AppendChild(creator);
+        }
+
+        private static void CloneContainerContents(
+            XmlDocument doc, XmlNode targetChildren,
+            Dictionary<string, List<XmlElement>> itemsByParent,
+            string sourceInventoryId, string newParentInventoryId,
+            string targetHandle, ref XmlNode insertAfter, ref long nextInventoryId)
+        {
+            if (string.IsNullOrEmpty(sourceInventoryId) ||
+                !itemsByParent.TryGetValue(sourceInventoryId, out var sourceChildren))
+                return;
+
+            foreach (var sourceChild in sourceChildren)
+            {
+                var clone = (XmlElement)doc.ImportNode(sourceChild, true);
+                Item.SetItemAttribute(doc, clone, "Parent", newParentInventoryId, "5");
+                if (targetHandle != null)
+                    Item.SetItemAttribute(doc, clone, "owner", targetHandle, "5");
+                InsertItemNode(targetChildren, clone, ref insertAfter);
+
+                var childSourceInventory = GetAttributeValue(sourceChild, "Inventory");
+                if (!string.IsNullOrEmpty(childSourceInventory) && childSourceInventory != "0")
+                {
+                    var childNewInventoryId = nextInventoryId++;
+                    Item.SetItemAttribute(doc, clone, "Inventory", childNewInventoryId.ToString(), "5");
+                    RegisterInventoryCreator(doc, childNewInventoryId);
+                    CloneContainerContents(
+                        doc, targetChildren, itemsByParent,
+                        childSourceInventory, childNewInventoryId.ToString(),
+                        targetHandle, ref insertAfter, ref nextInventoryId);
+                }
+            }
+        }
+
+        private static void ApplyLegacyModify(XmlDocument doc, XmlNode itemNode, Item item)
+        {
+            var allowedChanges = item.GetAllowedChangeType();
+            if (allowedChanges.Contains(nameof(item.Amount)))
+                itemNode.SelectSingleNode("attribute [@id='Amount']").Attributes[1].Value = item.Amount;
+
+            if (allowedChanges.Contains(nameof(item.LockLevel)))
+                itemNode.SelectSingleNode("attribute [@id='LockLevel']").Attributes[1].Value = item.LockLevel;
+
+            if (allowedChanges.Contains(nameof(item.Vitality)))
+            {
+                itemNode.SelectSingleNode("attribute [@id='Vitality']").Attributes[1].Value = item.Vitality;
+                itemNode.SelectSingleNode("attribute [@id='MaxVitalityPatchCheck']").Attributes[1].Value = item.MaxVitalityPatchCheck;
+            }
+
+            if (allowedChanges.Contains(nameof(item.ItemRarity)))
+                itemNode.SelectSingleNode("attribute [@id='ItemType']").Attributes[1].Value = item.ItemRarity.ToString();
+
+            if (allowedChanges.Contains(nameof(item.Generation)) && item.Generation != null)
+            {
+                var genNode = itemNode.SelectSingleNode("children/node [@id='Generation']");
+                if (genNode == null)
+                {
+                    genNode = doc.CreateDocumentFragment();
+                    var level = item.Stats == null ? "1" : item.Stats.Level;
+                    genNode.InnerXml =
+                        $"<node id=\"Generation\"><attribute id=\"Base\" value=\"{item.Generation.Base}\" type=\"22\" /><attribute id=\"ItemType\" value=\"{item.ItemType}\" type=\"22\" /><attribute id=\"Level\" value=\"{level}\" type=\"2\" /><attribute id=\"Random\" value=\"{item.Generation.Random}\" type=\"4\" /><children /></node>";
+                    itemNode.SelectSingleNode("children").AppendChild(genNode);
+                    genNode = itemNode.SelectSingleNode("children/node [@id='Generation']");
+                }
+
+                var childrenNode = genNode.SelectSingleNode("children");
+                if (childrenNode == null)
+                {
+                    childrenNode = doc.CreateElement("children");
+                    genNode.AppendChild(childrenNode);
+                    childrenNode = genNode.SelectSingleNode("children");
+                }
+
+                childrenNode.RemoveAll();
+                foreach (var boostName in item.Generation.Boosts)
+                {
+                    var boost = doc.CreateDocumentFragment();
+                    boost.InnerXml =
+                        $"<node id=\"Boost\"><attribute id=\"Object\" value=\"{boostName}\" type=\"22\" /></node>";
+                    childrenNode.AppendChild(boost);
+                }
+
+                itemNode.SelectSingleNode("attribute [@id='IsGenerated']").Attributes[1].Value = "True";
+            }
+
+            var statsNode = itemNode.SelectSingleNode("children/node [@id='Stats']");
+            if (!allowedChanges.Contains(nameof(item.Stats)) || statsNode == null || item.Stats == null)
+                return;
+
+            statsNode.SelectSingleNode("attribute [@id='Durability']").Attributes[1].Value = item.Stats.Durability;
+            statsNode.SelectSingleNode("attribute [@id='DurabilityCounter']").Attributes[1].Value = item.Stats.DurabilityCounter;
+            statsNode.SelectSingleNode("attribute [@id='RepairDurabilityPenalty']").Attributes[1].Value = item.Stats.RepairDurabilityPenalty;
+            statsNode.SelectSingleNode("attribute [@id='Level']").Attributes[1].Value = item.Stats.Level;
+            statsNode.SelectSingleNode("attribute [@id='ItemType']").Attributes[1].Value = item.ItemType;
+            statsNode.SelectSingleNode("attribute [@id='IsIdentified']").Attributes[1].Value = "1";
+        }
+
         #endregion
     }
 
