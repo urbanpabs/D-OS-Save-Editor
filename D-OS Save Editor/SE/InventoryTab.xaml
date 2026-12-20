@@ -48,10 +48,22 @@
             <TextBox Grid.Column="1" x:Name="SearchTextBox" Uid="SearchText" Margin="10,0,20,0" VerticalAlignment="Top" HorizontalAlignment="Stretch" Width="Auto" TextChanged="SearchTextBox_OnTextChanged"/>
             <TextBlock Grid.Row="1" Grid.ColumnSpan="2" Text="Use space to separate" FontSize="10" FontStyle="Italic"/>
         </Grid>
-        <ListBox x:Name="ItemsListBox" Grid.Row="1" Grid.RowSpan="3" HorizontalAlignment="Left" MinHeight="430" Height="Auto" Margin="10,0,20,10" VerticalAlignment="Top" Width="239" SelectionChanged="ItemsListBox_OnSelectionChanged"/>
+        <ListBox x:Name="ItemsListBox" Grid.Row="1" Grid.RowSpan="3" HorizontalAlignment="Left" MinHeight="430" Height="Auto" Margin="10,0,20,10" VerticalAlignment="Top" Width="239" SelectionChanged="ItemsListBox_OnSelectionChanged" ContextMenuOpening="ItemsListBox_OnContextMenuOpening" PreviewMouseRightButtonDown="ItemsListBox_OnPreviewMouseRightButtonDown">
+            <ListBox.ContextMenu>
+                <ContextMenu>
+                    <MenuItem Header="Duplicate item" Tag="DuplicateItem" Click="DuplicateItemMenuItem_OnClick"/>
+                    <MenuItem Header="Copy item" Tag="CopyItem" Click="CopyItemMenuItem_OnClick"/>
+                    <MenuItem Header="Paste item" Tag="PasteItem" Click="PasteItemMenuItem_OnClick"/>
+                    <Separator/>
+                    <MenuItem Header="Copy attributes" Tag="CopyAttributes" Click="CopyAttributesMenuItem_OnClick"/>
+                    <MenuItem Header="Paste attributes" Tag="PasteAttributes" Click="PasteAttributesMenuItem_OnClick"/>
+                </ContextMenu>
+            </ListBox.ContextMenu>
+        </ListBox>
         <StackPanel Orientation="Horizontal" Grid.Column="1" Margin="0,0,0,10">
             <Button Content="Check all" Margin="0,0,20,0" Padding="5,2" Width="80" Click="CheckAllButton_OnClick" VerticalAlignment="Top"/>
             <Button Content="Uncheck all" Padding="5,2" Width="80" Click="UncheckAllButtonBase_OnClick" VerticalAlignment="Top"/>
+            <Button x:Name="PasteItemButton" Content="Paste item" Margin="20,0,0,0" Padding="5,2" Width="90" Click="PasteItemButton_OnClick" VerticalAlignment="Top" IsEnabled="False" ToolTip="Paste a copied item into the selected character's inventory"/>
         </StackPanel>
         <WrapPanel x:Name="ShowWrapPanel" Grid.Row="1" Grid.Column="1" Margin="0,0,0,20">
             <WrapPanel.Resources>
@@ -146,6 +158,7 @@
                 </Grid>
             </GroupBox>
         </WrapPanel>
+        <TextBlock x:Name="InventoryHintTextBlock" Grid.Column="1" Grid.Row="3" Text="Tip: Right-click an item to duplicate, copy/paste items, or copy/paste attributes." FontSize="10" FontStyle="Italic" Foreground="Gray" TextWrapping="Wrap" VerticalAlignment="Bottom" HorizontalAlignment="Left" Margin="0,0,130,6"/>
         <Button Grid.Column="1" Grid.Row="3" HorizontalAlignment="Right" Content="Apply changes" Padding="10,2" VerticalAlignment="Bottom" Margin="0,0,92,4" Click="ApplyChangesButton_OnClick"/>
     </Grid>
 </UserControl>

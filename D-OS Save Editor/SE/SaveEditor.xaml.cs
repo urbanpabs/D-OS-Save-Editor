@@ -206,13 +206,9 @@ namespace D_OS_Save_Editor
 
         private void MainTabControl_OnSelectionChanged(object sender, SelectionChangedEventArgs e)
         {
-            // Only react to the TabControl's own tab changes, not inner selectors bubbling up.
             if (!ReferenceEquals(e.OriginalSource, MainTabControl))
                 return;
-
-            // Refresh the inventory list when it becomes active so queued item
-            // additions made on the Add Items tab show up immediately.
-            if (InventoryTabItem.IsSelected)
+            if (InventoryTabItem?.IsSelected == true)
                 InventoryTab?.UpdateForm();
         }
 
@@ -264,10 +260,8 @@ namespace D_OS_Save_Editor
         private void ResetButton_OnClick(object sender, RoutedEventArgs e)
         {
             EditingPlayers = Savegame.Players.Select(a => a.DeepClone()).ToArray();
-            StatsTab.UpdateForm();
-            AbilitiesTab.UpdateForm();
-            InventoryTab.UpdateForm();
-            AddItemTab.UpdateForm();
+            // Re-bind the tabs to the freshly cloned players so pending copies/edits are discarded.
+            ShowContent(PlayerSelectionComboBox.SelectedIndex);
         }
 
         private void SaveEditor_OnClosed(object sender, EventArgs e)

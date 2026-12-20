@@ -61,6 +61,11 @@ namespace D_OS_Save_Editor
         /// </summary>
         public string InventoryId { get; set; }
 
+        /// <summary>
+        /// The handle of the player character. Items owned by the player use this value for their "owner" attribute.
+        /// </summary>
+        public string Handle { get; set; }
+
         #endregion
 
         #region .../children/node id=Stats
@@ -230,6 +235,25 @@ namespace D_OS_Save_Editor
         #endregion
 
         /// <summary>
+        /// Reserve an empty inventory slot and mark it as occupied.
+        /// </summary>
+        /// <returns>The slot number as a string</returns>
+        public string ReserveEmptySlot()
+        {
+            int emptySlot = 20;
+            while (emptySlot < 16300)
+            {
+                if (!SlotsOccupation[emptySlot])
+                {
+                    SlotsOccupation[emptySlot] = true;
+                    return emptySlot.ToString();
+                }
+                emptySlot++;
+            }
+            throw new Exception("Can't find empty slot");
+        }
+
+        /// <summary>
         /// Make a deep copy of the object
         /// </summary>
         /// <returns></returns>
@@ -251,6 +275,15 @@ namespace D_OS_Save_Editor
             }
 
             player.Items = Items.Select(a => a.DeepClone()).ToArray();
+            player.SlotsOccupation = (bool[]) SlotsOccupation.Clone();
+            player.ItemChanges = new Dictionary<string, ItemChange>();
+            foreach (var change in ItemChanges)
+            {
+                if (change.Value.Item != null)
+                    player.ItemChanges[change.Key] = new ItemChange(change.Value.Item, change.Value.ChangeType);
+                else if (change.Value.ItemTemplate != null)
+                    player.ItemChanges[change.Key] = new ItemChange(change.Value.ItemTemplate, change.Value.ChangeType);
+            }
             return player;
         }
     }
@@ -285,18 +318,52 @@ namespace D_OS_Save_Editor
             string s;
             try
             {
-                var xmlSerializer = new XmlSerializer(obj.GetType());
-                using (var sw = new StringWriter())
+                if (obj == null)
                 {
-                    xmlSerializer.Serialize(sw, obj);
-                    s = sw.ToString();
+                    s = "<null>";
+                }
+                else if (obj is Item item)
+                {
+                    s = !string.IsNullOrWhiteSpace(item.RawXml)
+                        ? item.RawXml
+                        : $"StatsName={item.StatsName}, Slot={item.Slot}, Xml={item.Xml}";
+                }
+                else if (obj is ItemChange change)
+                {
+                    if (change.Item != null)
+                        s = !string.IsNullOrWhiteSpace(change.Item.RawXml)
+                            ? change.Item.RawXml
+                            : $"ChangeType={change.ChangeType}, Item StatsName={change.Item.StatsName}, Slot={change.Item.Slot}";
+                    else if (change.ItemTemplate != null)
+                        s = $"ChangeType={change.ChangeType}, Template Name={change.ItemTemplate.Name}, MapKey={change.ItemTemplate.TemplateKey}, Stats={change.ItemTemplate.Stats}, Rarity={change.ItemTemplate.ItemRarity}";
+                    else
+                        s = $"ChangeType={change.ChangeType}";
+                }
+                else if (obj is ItemTemplate template)
+                {
+                    s = $"Template Name={template.Name}, MapKey={template.TemplateKey}, Stats={template.Stats}, Rarity={template.ItemRarity}";
+                }
+                else
+                {
+                    // Avoid letting an unsupported type mask the original exception.
+                    try
+                    {
+                        var xmlSerializer = new XmlSerializer(obj.GetType());
+                        using (var sw = new StringWriter())
+                        {
+                            xmlSerializer.Serialize(sw, obj);
+                            s = sw.ToString();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        s = $"{obj.GetType().FullName}: {obj} (serialization failed: {ex.Message})";
+                    }
                 }
             }
-            catch (Exception serEx)
+            catch (Exception ex)
             {
-                // Some types (e.g. Item, which contains a Dictionary) can't be reflected by
-                // XmlSerializer. Don't let that failure mask the real error being reported.
-                s = $"<could not serialize {obj?.GetType().Name}: {serEx.Message}>";
+                s = $"<unable to describe object: {ex.Message}>";
             }
 
             return $"{(msg == "" ? "" : $"{msg}\n\n")}Serialized item Object:\n{s}";

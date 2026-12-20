@@ -7,7 +7,6 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Xml.Serialization;
 
 namespace D_OS_Save_Editor
 {
@@ -16,13 +15,8 @@ namespace D_OS_Save_Editor
     /// </summary>
     public partial class InventoryTab
     {
-        private Player _player;
-
-        /// <summary>
-        /// Tag used to mark list rows that represent queued (not-yet-saved) item additions.
-        /// These rows are display-only and are not backed by an entry in Player.Items.
-        /// </summary>
         private const string PendingAddTag = "PendingAdd";
+        private Player _player;
 
         private Brush DefaultTextBoxBorderBrush { get; }
         private Brush[] _itemRarityColor =
@@ -50,27 +44,35 @@ namespace D_OS_Save_Editor
         public void UpdateForm()
         {
             ItemsListBox.Items.Clear();
-            foreach (var i in Player.Items)
-                ItemsListBox.Items.Add(new ListBoxItem
-                {
-                    Content = i.StatsName,
-                    Tag = i.ItemSort,
-                    Foreground = _itemRarityColor[(int)i.ItemRarity]
-                });
-
-            // show queued (not-yet-saved) item additions so they're visible this session.
-            // These rows are display-only; their index is past the end of Player.Items.
-            foreach (var ic in Player.ItemChanges)
+            BoostsListBox.Items.Clear();
+            PermBoostsListBox.Items.Clear();
+            if (Player?.Items != null)
             {
-                if (ic.Value.ChangeType != ChangeType.Add || ic.Value.ItemTemplate == null)
-                    continue;
-                ItemsListBox.Items.Add(new ListBoxItem
+                foreach (var i in Player.Items)
+                    ItemsListBox.Items.Add(new ListBoxItem
+                    {
+                        Content = i.StatsName,
+                        Tag = i.ItemSort,
+                        Foreground = _itemRarityColor[(int)i.ItemRarity]
+                    });
+            }
+
+            // Show items queued from the Add Items tab until the save is written.
+            if (Player?.ItemChanges != null)
+            {
+                foreach (var change in Player.ItemChanges.Values)
                 {
-                    Content = $"{ic.Value.ItemTemplate.Name}  (pending add — {ic.Value.ItemTemplate.ItemRarity})",
-                    Tag = PendingAddTag,
-                    Foreground = Brushes.Gray,
-                    FontStyle = FontStyles.Italic
-                });
+                    if (change?.ChangeType != ChangeType.Add || change.ItemTemplate == null)
+                        continue;
+                    var template = change.ItemTemplate;
+                    ItemsListBox.Items.Add(new ListBoxItem
+                    {
+                        Content = $"{template.Name}  (pending add - {template.ItemRarity})",
+                        Tag = PendingAddTag,
+                        Foreground = Brushes.Gray,
+                        FontStyle = FontStyles.Italic
+                    });
+                }
             }
 
             // check filter
@@ -80,12 +82,36 @@ namespace D_OS_Save_Editor
                     CheckboxEventSetter_OnClick(i, new RoutedEventArgs());
             }
 
-            // clear all text boxes
-            foreach(var i in ValueWrapPanel.Children)
+            ClearItemDetailValues();
+            DisableAllItemControls();
+            UpdateItemActionStates();
+        }
+
+        private void ClearItemDetailValues()
+        {
+            foreach (var i in ValueWrapPanel.Children)
             {
                 if (i is TextBox t)
                     t.Text = "";
             }
+            if (RarityComboBox != null)
+                RarityComboBox.SelectedIndex = -1;
+        }
+
+        private void DisableAllItemControls()
+        {
+            VitalityTextBox.IsEnabled = false;
+            MaxVitalityPatchCheckTextBox.IsEnabled = false;
+            RarityComboBox.IsEnabled = false;
+            AmountTextBox.IsEnabled = false;
+            LockLevelTextBox.IsEnabled = false;
+            BoostsListBox.IsEnabled = false;
+            DurabilityTextBox.IsEnabled = false;
+            MaxDurabilityPatchCheckTextBox.IsEnabled = false;
+            DurabilityCounterTextBox.IsEnabled = false;
+            RepairDurabilityPenaltyTextBox.IsEnabled = false;
+            LevelTextBox.IsEnabled = false;
+            PermBoostsListBox.IsEnabled = false;
         }
 
         private void TextBoxEventSetter_OnLostFocus(object sender, RoutedEventArgs e)
@@ -114,12 +140,11 @@ namespace D_OS_Save_Editor
             PermBoostsListBox.Items.Clear();
 
             var lb = sender as ListBox;
-            if (lb.SelectedIndex < 0)
-                return;
-            // pending-add rows live past the end of Player.Items and aren't editable here
-            if (lb.SelectedIndex >= Player.Items.Length)
+            if (lb == null || lb.SelectedIndex < 0 || Player?.Items == null || lb.SelectedIndex >= Player.Items.Length)
             {
+                ClearItemDetailValues();
                 DisableAllItemControls();
+                UpdateItemActionStates();
                 return;
             }
             var item = Player.Items[lb.SelectedIndex];
@@ -172,15 +197,11 @@ namespace D_OS_Save_Editor
             LockLevelTextBox.Text = item.LockLevel;
             VitalityTextBox.Text = item.Vitality;
             MaxVitalityPatchCheckTextBox.Text = item.MaxVitalityPatchCheck;
-            // For equipment that has no Stats node yet, durability editing is still allowed
-            // (a Stats node is synthesized on apply). Pre-fill sensible defaults so the
-            // fields aren't blank — a blank durability would otherwise fail validation.
-            var canEditStats = allowedChanges.Contains(nameof(item.Stats));
-            DurabilityTextBox.Text = item.Stats?.Durability ?? (canEditStats ? "100" : "");
-            DurabilityCounterTextBox.Text = item.Stats?.DurabilityCounter ?? (canEditStats ? "8" : "");
+            DurabilityTextBox.Text = item.Stats?.Durability ?? "";
+            DurabilityCounterTextBox.Text = item.Stats?.DurabilityCounter ?? "";
             MaxDurabilityPatchCheckTextBox.Text = item.MaxDurabilityPatchCheck;
-            RepairDurabilityPenaltyTextBox.Text = item.Stats?.RepairDurabilityPenalty ?? (canEditStats ? "0" : "");
-            LevelTextBox.Text = item.Stats?.Level ?? (canEditStats ? "1" : "");
+            RepairDurabilityPenaltyTextBox.Text = item.Stats?.RepairDurabilityPenalty ?? "";
+            LevelTextBox.Text = item.Stats?.Level ?? "";
 
             // combobox
             RarityComboBox.SelectedIndex = (int) item.ItemRarity;
@@ -202,28 +223,10 @@ namespace D_OS_Save_Editor
                     PermBoostsListBox.Items.Add($"{m.Key} - {m.Value}");
                 }
             }
+
+            UpdateItemActionStates();
         }
         
-        /// <summary>
-        /// Disable every per-item editor control. Used when a non-editable row
-        /// (e.g. a queued pending-add) is selected.
-        /// </summary>
-        private void DisableAllItemControls()
-        {
-            VitalityTextBox.IsEnabled = false;
-            MaxVitalityPatchCheckTextBox.IsEnabled = false;
-            RarityComboBox.IsEnabled = false;
-            AmountTextBox.IsEnabled = false;
-            LockLevelTextBox.IsEnabled = false;
-            BoostsListBox.IsEnabled = false;
-            DurabilityTextBox.IsEnabled = false;
-            MaxDurabilityPatchCheckTextBox.IsEnabled = false;
-            DurabilityCounterTextBox.IsEnabled = false;
-            RepairDurabilityPenaltyTextBox.IsEnabled = false;
-            LevelTextBox.IsEnabled = false;
-            PermBoostsListBox.IsEnabled = false;
-        }
-
         private void CheckboxEventSetter_OnClick(object sender, RoutedEventArgs e)
         {
             var ckb = sender as CheckBox;
@@ -234,9 +237,10 @@ namespace D_OS_Save_Editor
             {
                 foreach (ListBoxItem i in ItemsListBox.Items)
                 {
-                    if (!(i.Tag is ItemSortType)) continue; // skip pending-add rows
-                    if ((ItemSortType) i.Tag == ItemSortType.Item || (ItemSortType) i.Tag == ItemSortType.Unique ||
-                        (ItemSortType) i.Tag == ItemSortType.Other)
+                    if (!(i.Tag is ItemSortType sort))
+                        continue;
+                    if (sort == ItemSortType.Item || sort == ItemSortType.Unique ||
+                        sort == ItemSortType.Other)
                         i.Visibility = ckb.IsChecked == true && !IsFilteredOutByText(i.Content as string) ? Visibility.Visible:Visibility.Collapsed;
                 }
             }
@@ -244,8 +248,9 @@ namespace D_OS_Save_Editor
             {
                 foreach (ListBoxItem i in ItemsListBox.Items)
                 {
-                    if (!(i.Tag is ItemSortType)) continue; // skip pending-add rows
-                    if ((ItemSortType)i.Tag == (ItemSortType)ckb.Tag)
+                    if (!(i.Tag is ItemSortType sort))
+                        continue;
+                    if (sort == (ItemSortType)ckb.Tag)
                         i.Visibility = ckb.IsChecked == true && !IsFilteredOutByText(i.Content as string) ? Visibility.Visible : Visibility.Collapsed;
                 }
             }
@@ -289,7 +294,8 @@ namespace D_OS_Save_Editor
 
         private void ApplyChangesButton_OnClick(object sender, RoutedEventArgs e)
         {
-            if (ItemsListBox.SelectedIndex < 0 || ItemsListBox.SelectedIndex >= Player.Items.Length)
+            if (ItemsListBox.SelectedIndex < 0 || Player?.Items == null ||
+                ItemsListBox.SelectedIndex >= Player.Items.Length)
                 return;
 
             try
@@ -309,19 +315,11 @@ namespace D_OS_Save_Editor
                     item.MaxVitalityPatchCheck = MaxVitalityPatchCheckTextBox.Text;
                 }
                 
-                if (allowedChanges.Contains(nameof(item.ItemRarity)))
-                    item.ItemRarity = (Item.ItemRarityType) RarityComboBox.SelectedIndex;
+                if (allowedChanges.Contains(nameof(item.ItemRarity)) && RarityComboBox.SelectedIndex >= 0)
+                    item.ItemType = ((Item.ItemRarityType) RarityComboBox.SelectedIndex).ToString();
 
-                if (allowedChanges.Contains(nameof(item.Stats)))
+                if (allowedChanges.Contains(nameof(item.Stats)) && item.Stats != null)
                 {
-                    // Equipment may not have a Stats node yet; create one so its durability
-                    // can be set. The save-time writer creates the matching XML node.
-                    if (item.Stats == null)
-                        item.Stats = new Item.StatsNode
-                        {
-                            Charges = "0",
-                            PermanentBoost = new Dictionary<string, string>()
-                        };
                     item.Stats.Durability = DurabilityTextBox.Text;
                     item.Stats.DurabilityCounter = DurabilityCounterTextBox.Text;
                     item.Stats.RepairDurabilityPenalty = RepairDurabilityPenaltyTextBox.Text;
@@ -332,10 +330,6 @@ namespace D_OS_Save_Editor
                 {
                     if (item.Generation == null)
                     {
-                        // A modifier lives in the Generation node, and its Level is taken from
-                        // Stats.Level. Some equipment has no Stats node yet; synthesize one
-                        // (verified in-game schema, full durability) so the item can take a
-                        // modifier and becomes durability-editable after the file is reopened.
                         if (item.Stats == null)
                         {
                             item.Stats = new Item.StatsNode
@@ -358,19 +352,11 @@ namespace D_OS_Save_Editor
                     }
                 }
 
-                // add changes
-                if (Player.ItemChanges.ContainsKey(item.Slot))
-                {
-                    Player.ItemChanges[item.Slot] = new ItemChange(item, Player.ItemChanges[item.Slot].ChangeType);
-                }
-                else
-                {
-                    Player.ItemChanges.Add(item.Slot,
-                        new ItemChange(item, ChangeType.Modify));
-                }
+                // keep the raw XML snapshot in sync with the edited model
+                item.SyncRawXmlFromModel(true);
 
-                // apply changes to the original item
-                Player.Items[ItemsListBox.SelectedIndex] = item;
+                // add changes and apply them to the in-memory item list
+                ItemOperations.RecordItemEdit(Player, ItemsListBox.SelectedIndex, item);
 
                 // change colour
                 ((ListBoxItem) ItemsListBox.Items[ItemsListBox.SelectedIndex]).Foreground =
@@ -405,17 +391,17 @@ namespace D_OS_Save_Editor
             switch (((MenuItem)sender).Header)
             {
                 case "Add":
-                    if (ItemsListBox.SelectedIndex < 0 || ItemsListBox.SelectedIndex >= Player.Items.Length)
+                    if (!TryGetSelectedItem(out _, out var selectedItem))
                     {
-                        MessageBox.Show("Select an existing item in the list first, then add a modifier. " +
-                            "(Pending added items can't be modified until you save and reopen the file.)",
+                        MessageBox.Show(
+                            "Select an existing item in the list first, then add a modifier. (Pending added items can't be modified until you save and reopen the file.)",
                             "No item selected", MessageBoxButton.OK, MessageBoxImage.Information);
-                        break;
+                        return;
                     }
                     // try pre-determine equipment type
                     var predictedKeyword = "";
                     var boostsString= BoostsListBox.Items.Cast<string>().Aggregate("", (current, s) => current + s);
-                    boostsString += (Player.Items[ItemsListBox.SelectedIndex].StatsName ?? "").ToLower();
+                    boostsString += selectedItem.StatsName.ToLower();
 
                     if (boostsString!="")
                     foreach (var s in DataTable.GenerationBoostsFilterNames)
@@ -465,6 +451,168 @@ namespace D_OS_Save_Editor
                 }
                 i.Visibility = visiblily;
             }
+        }
+
+        private void UpdateItemActionStates()
+        {
+            if (ItemsListBox == null)
+                return;
+
+            var hasSelection = Player?.Items != null &&
+                               ItemsListBox.SelectedIndex >= 0 &&
+                               ItemsListBox.SelectedIndex < Player.Items.Length;
+            var hasItem = ItemClipboard.HasItem;
+            var hasAttributes = ItemClipboard.HasAttributes;
+
+            SetContextMenuItemEnabled("DuplicateItem", hasSelection);
+            SetContextMenuItemEnabled("CopyItem", hasSelection);
+            SetContextMenuItemEnabled("PasteItem", hasItem);
+            SetContextMenuItemEnabled("CopyAttributes", hasSelection);
+            SetContextMenuItemEnabled("PasteAttributes", hasSelection && hasAttributes);
+
+            if (PasteItemButton != null)
+                PasteItemButton.IsEnabled = hasItem;
+        }
+
+        private void SetContextMenuItemEnabled(string tag, bool enabled)
+        {
+            var menu = ItemsListBox?.ContextMenu;
+            if (menu == null)
+                return;
+            foreach (var item in menu.Items)
+            {
+                if (item is MenuItem menuItem && string.Equals(menuItem.Tag as string, tag, StringComparison.Ordinal))
+                    menuItem.IsEnabled = enabled;
+            }
+        }
+
+        private void ItemsListBox_OnContextMenuOpening(object sender, ContextMenuEventArgs e)
+        {
+            UpdateItemActionStates();
+        }
+
+        private void ItemsListBox_OnPreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+        {
+            var listBoxItem = ItemsControl.ContainerFromElement(ItemsListBox, e.OriginalSource as DependencyObject) as ListBoxItem;
+            if (listBoxItem != null)
+            {
+                listBoxItem.IsSelected = true;
+                listBoxItem.Focus();
+            }
+        }
+
+        private bool TryGetSelectedItem(out int index, out Item item)
+        {
+            index = ItemsListBox.SelectedIndex;
+            item = null;
+            if (Player?.Items == null || index < 0 || index >= Player.Items.Length)
+                return false;
+            item = Player.Items[index];
+            return item != null;
+        }
+
+        private void DuplicateItemMenuItem_OnClick(object sender, RoutedEventArgs e)
+        {
+            if (!TryGetSelectedItem(out _, out var item)) return;
+            try
+            {
+                var copy = ItemOperations.AddItemCopy(Player, item);
+                RefreshAfterAddingItem(copy);
+                SetHint($"Duplicated '{copy.StatsName}' into a new inventory slot.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Internal error. No item has been duplicated.\n\n{ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void CopyItemMenuItem_OnClick(object sender, RoutedEventArgs e)
+        {
+            if (!TryGetSelectedItem(out _, out var item)) return;
+            ItemClipboard.CopyItem(item);
+            UpdateItemActionStates();
+            SetHint($"Copied '{item.StatsName}'. Switch character if desired, then use Paste item to add a copy.");
+        }
+
+        private void PasteItemMenuItem_OnClick(object sender, RoutedEventArgs e)
+        {
+            PasteCopiedItem();
+        }
+
+        private void PasteItemButton_OnClick(object sender, RoutedEventArgs e)
+        {
+            PasteCopiedItem();
+        }
+
+        private void PasteCopiedItem()
+        {
+            var source = ItemClipboard.GetItemSnapshot();
+            if (source == null) return;
+            try
+            {
+                var copy = ItemOperations.AddItemCopy(Player, source);
+                RefreshAfterAddingItem(copy);
+                SetHint($"Added a copy of '{copy.StatsName}' to {Player.Name}'s inventory.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Internal error. No item has been pasted.\n\n{ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void CopyAttributesMenuItem_OnClick(object sender, RoutedEventArgs e)
+        {
+            if (!TryGetSelectedItem(out _, out var item)) return;
+            ItemClipboard.CopyAttributes(item);
+            UpdateItemActionStates();
+            SetHint($"Copied attributes from '{item.StatsName}'. Select the target item and use Paste attributes.");
+        }
+
+        private void PasteAttributesMenuItem_OnClick(object sender, RoutedEventArgs e)
+        {
+            var source = ItemClipboard.GetAttributesSnapshot();
+            if (source == null || !TryGetSelectedItem(out var index, out var target)) return;
+            try
+            {
+                var modified = ItemOperations.CreateCopyWithAttributes(source, target);
+                ItemOperations.RecordItemEdit(Player, index, modified);
+
+                if (ItemsListBox.Items[index] is ListBoxItem listBoxItem)
+                {
+                    listBoxItem.Content = modified.StatsName;
+                    listBoxItem.Tag = modified.ItemSort;
+                    listBoxItem.Foreground = _itemRarityColor[(int) modified.ItemRarity];
+                }
+                ItemsListBox_OnSelectionChanged(ItemsListBox, null);
+                UpdateItemActionStates();
+                SetHint($"Pasted attributes onto '{modified.StatsName}'.");
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"Could not copy attributes to the selected item. No changes have been applied.\n\n{ex.Message}", "Error",
+                    MessageBoxButton.OK, MessageBoxImage.Error);
+            }
+        }
+
+        private void RefreshAfterAddingItem(Item addedItem)
+        {
+            UpdateForm();
+            var newIndex = Player.Items.Length - 1;
+            if (newIndex >= 0)
+            {
+                ItemsListBox.SelectedIndex = newIndex;
+                if (ItemsListBox.SelectedItem is ListBoxItem listBoxItem)
+                    listBoxItem.BringIntoView();
+            }
+            UpdateItemActionStates();
+        }
+
+        private void SetHint(string text)
+        {
+            if (InventoryHintTextBlock != null)
+                InventoryHintTextBlock.Text = text;
         }
 
     }

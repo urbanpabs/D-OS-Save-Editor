@@ -122,6 +122,7 @@
       <DependentUpon>InventoryTab.xaml</DependentUpon>
     </Compile>
     <Compile Include="savegame\Item.cs" />
+    <Compile Include="savegame\ItemClipboard.cs" />
     <Compile Include="savegame\LsxParser.cs" />
     <Compile Include="savegame\Player.cs" />
     <Compile Include="Properties\Annotations.cs" />
@@ -237,9 +238,6 @@
     <Content Include="ItemTemplates\Equipment.lsx">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
-     <Content Include="ItemTemplates\Armor.lsx">
-     <CopyToOutputDirectory>Always</CopyToOutputDirectory>
-   </Content>
     <Content Include="ItemTemplates\Loot.lsx">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
@@ -247,6 +245,12 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
     <Content Include="ItemTemplates\Tools.lsx">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="ItemTemplates\armor.lsx">
+      <CopyToOutputDirectory>Always</CopyToOutputDirectory>
+    </Content>
+    <Content Include="ItemTemplates\extra_items.lsx">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </Content>
     <None Include="packages.config" />
